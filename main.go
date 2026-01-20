@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"fmt"
 	"os"
 	"os/exec"
@@ -117,15 +118,7 @@ func (r *Resolver) needsRebuild(targetName string) (bool, error) {
 func runCommand(cmdStr string) error {
 	fmt.Printf("EXEC: %s\n", cmdStr)
 
-	parts := strings.Fields(cmdStr)
-	if len(parts) == 0 {
-		return nil
-	}
-
-	head := parts[0]
-	args := parts[1:]
-
-	cmd := exec.Command(head, args...)
+	cmd := exec.Command("sh", "-c", cmdStr)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
@@ -152,15 +145,90 @@ func (r *Resolver) BuildAll() error {
 	return nil
 }
 
-func main() {
+func ParseMakefile(filename string) (*Resolver, string, error) {
+	file, err := os.Open(filename)
+	if err != nil {
+		return nil, "", err
+	}
+
+	defer file.Close()
+
 	r := NewResolver()
+	scanner := bufio.NewScanner(file)
 
-	r.AddTarget("utils.h", []string{}, "")
-	r.AddTarget("main.c", []string{"utils.h"}, "")
-	r.AddTarget("main.o", []string{"main.c"}, "touch main.o")
-	r.AddTarget("app", []string{"main.o"}, "touch app")
+	var currentTarget string
+	var firstTarget string
 
-	targetToBuild := "app"
+	lineNo := 0
+
+	for scanner.Scan() {
+		line := scanner.Text()
+		lineNo++
+
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+
+		if strings.HasPrefix(line, "\t") {
+			if currentTarget == "" {
+				return nil, "", fmt.Errorf("line %d: command found before target", lineNo)
+			}
+
+			cmd := strings.TrimSpace(line)
+
+			t := r.Rules[currentTarget]
+
+			if t.Command != "" {
+				t.Command += " && " + cmd
+			} else {
+				t.Command = cmd
+			}
+			r.Rules[currentTarget] = t
+
+			continue
+		}
+
+		if strings.Contains(line, ":") {
+			parts := strings.SplitN(line, ":", 2)
+
+			targetName := strings.TrimSpace(parts[0])
+			depStr := strings.TrimSpace(parts[1])
+
+			deps := strings.Fields(depStr)
+			r.AddTarget(targetName, deps, "")
+			currentTarget = targetName
+
+			if firstTarget == "" {
+				firstTarget = targetName
+			}
+			continue
+		}
+		return nil, "", fmt.Errorf("line  %d: syntax error", lineNo)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, "", err
+	}
+	return r, firstTarget, nil
+}
+
+func main() {
+
+	r, defaultGoal, err := ParseMakefile("Makefile")
+
+	if err != nil {
+		fmt.Printf("Error: parsing Makefile: %v \n", err)
+		return
+	}
+	targetToBuild := defaultGoal
+	if len(os.Args) > 1 {
+		targetToBuild = os.Args[1]
+	}
+
+	if targetToBuild == "" {
+		fmt.Println("No target specified and no default goal found.")
+		return
+	}
 
 	fmt.Printf("Resolving dependencies for %s ... \n", targetToBuild)
 
